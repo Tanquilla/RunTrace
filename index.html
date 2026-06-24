@@ -1,0 +1,932 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>RunTrace</title>
+
+<!-- Telegram Mini App SDK -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<!-- Leaflet (OpenStreetMap — работает в РФ, без Google) -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<style>
+  :root{
+    /* Подхватывается из темы Telegram, ниже — запасные значения */
+    --bg:#0e1217;
+    --surface:#161b22;
+    --surface-2:#1d242e;
+    --text:#e6edf3;
+    --hint:#8b95a1;
+    --line:#26303b;
+    --accent:#ff5a2c;      /* действие / запись */
+    --gps:#27e0b0;         /* статус GPS / фильтр */
+    --danger:#ff4d4f;
+    --radius:16px;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Roboto Mono",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);
+    overscroll-behavior:none;-webkit-user-select:none;user-select:none;
+    padding-top:env(safe-area-inset-top);
+  }
+  button{font-family:inherit;color:inherit;cursor:pointer;border:none;background:none}
+  .app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+
+  /* ---------- Шапка ---------- */
+  header{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:14px 18px 10px;
+  }
+  .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:19px;letter-spacing:-.3px}
+  .brand .dot{width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent)}
+  .gps-pill{
+    display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;
+    padding:6px 11px;border-radius:999px;background:var(--surface-2);color:var(--hint);
+    border:1px solid var(--line);white-space:nowrap;
+  }
+  .gps-pill .sat{width:8px;height:8px;border-radius:50%;background:var(--hint)}
+  .gps-pill.live .sat{background:var(--gps);animation:pulse 1.4s infinite}
+  .gps-pill.weak .sat{background:#f4b740}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--gps) 60%,transparent)}70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}
+
+  /* ---------- Контент / экраны ---------- */
+  main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;position:relative}
+  .view{display:none;height:100%}
+  .view.active{display:block}
+  .pad{padding:8px 16px 90px}
+
+  /* ---------- Карта ---------- */
+  .map-wrap{position:relative;height:100%}
+  #map,#map-detail,#map-manual{height:100%;width:100%;background:var(--surface)}
+  .leaflet-container{background:var(--surface)}
+  .map-overlay{
+    position:absolute;left:12px;right:12px;bottom:96px;z-index:500;
+    display:flex;gap:8px;justify-content:center;pointer-events:none;
+  }
+  .map-overlay > *{pointer-events:auto}
+
+  /* ---------- Живая статистика записи ---------- */
+  .stat-sheet{
+    position:absolute;left:0;right:0;bottom:0;z-index:600;
+    background:linear-gradient(to top,var(--bg) 78%,transparent);
+    padding:18px 18px calc(20px + env(safe-area-inset-bottom));
+  }
+  .stat-row{display:flex;gap:10px}
+  .stat{flex:1;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+  .stat .k{font-size:11px;color:var(--hint);text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px}
+  .stat .v{font-family:var(--mono);font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1}
+  .timer .v{font-size:40px}
+  .timer{margin-bottom:10px;text-align:center;background:transparent;border:none;padding:0}
+  .timer .v{display:block}
+  .filter-badge{
+    display:inline-flex;align-items:center;gap:6px;margin:10px auto 0;
+    font-size:12px;color:var(--gps);background:color-mix(in srgb,var(--gps) 12%,transparent);
+    border:1px solid color-mix(in srgb,var(--gps) 30%,transparent);
+    padding:5px 11px;border-radius:999px;
+  }
+
+  .controls{display:flex;gap:12px;justify-content:center;align-items:center;margin-top:14px}
+  .btn-circle{
+    width:72px;height:72px;border-radius:50%;display:grid;place-items:center;
+    background:var(--accent);color:#fff;font-weight:700;
+    box-shadow:0 8px 24px color-mix(in srgb,var(--accent) 45%,transparent);
+  }
+  .btn-circle.stop{background:var(--surface-2);color:var(--text);width:60px;height:60px;border:1px solid var(--line);box-shadow:none}
+  .btn-circle.pause{background:#f4b740;color:#1a1a1a}
+  .btn-circle svg{width:30px;height:30px}
+
+  /* ---------- Список тренировок ---------- */
+  .summary{
+    display:flex;gap:10px;margin:6px 0 16px;
+  }
+  .summary .box{flex:1;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:13px 14px}
+  .summary .box .n{font-family:var(--mono);font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}
+  .summary .box .l{font-size:11px;color:var(--hint);margin-top:3px}
+
+  .card{
+    background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    padding:14px;margin-bottom:12px;display:flex;gap:14px;align-items:center;
+  }
+  .card:active{background:var(--surface-2)}
+  .card .thumb{width:64px;height:64px;border-radius:12px;background:var(--surface-2);flex:none;overflow:hidden}
+  .card .thumb svg{width:100%;height:100%}
+  .card .meta{flex:1;min-width:0}
+  .card .title{font-weight:600;font-size:15px;margin-bottom:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .card .sub{font-size:12px;color:var(--hint)}
+  .card .nums{display:flex;gap:14px;margin-top:7px}
+  .card .nums b{font-family:var(--mono);font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+  .card .nums span{font-size:10px;color:var(--hint);display:block;text-transform:uppercase;letter-spacing:.5px}
+  .src{font-size:10px;padding:2px 7px;border-radius:6px;background:var(--surface-2);color:var(--hint);border:1px solid var(--line)}
+
+  .empty{text-align:center;color:var(--hint);padding:60px 24px}
+  .empty .big{font-size:46px;margin-bottom:10px}
+  .empty h3{color:var(--text);margin:0 0 6px;font-size:17px}
+  .empty p{margin:0 0 18px;font-size:14px;line-height:1.5}
+
+  /* ---------- Детали тренировки ---------- */
+  .detail-map{height:46vh;position:relative}
+  .detail-stats{padding:16px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .grid2 .stat{flex:none}
+  .detail-title{font-size:20px;font-weight:700;margin:2px 0 2px;letter-spacing:-.3px}
+  .detail-date{font-size:13px;color:var(--hint);margin-bottom:14px}
+
+  /* ---------- Импорт ---------- */
+  .drop{
+    border:2px dashed var(--line);border-radius:var(--radius);padding:34px 20px;text-align:center;
+    background:var(--surface);margin-bottom:16px;
+  }
+  .drop .ic{font-size:38px;margin-bottom:10px}
+  .info{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;font-size:13px;line-height:1.55;color:var(--hint)}
+  .info b{color:var(--text)}
+  .info code{font-family:var(--mono);background:var(--surface-2);padding:1px 5px;border-radius:5px;font-size:12px}
+
+  /* ---------- Формы ---------- */
+  label{display:block;font-size:12px;color:var(--hint);margin:14px 0 6px;text-transform:uppercase;letter-spacing:.5px}
+  input,select{
+    width:100%;background:var(--surface);border:1px solid var(--line);color:var(--text);
+    border-radius:12px;padding:13px 14px;font-size:15px;font-family:inherit;
+  }
+  input:focus,select:focus{outline:none;border-color:var(--accent)}
+
+  .btn{
+    display:block;width:100%;text-align:center;background:var(--accent);color:#fff;
+    font-weight:700;font-size:15px;padding:15px;border-radius:13px;margin-top:8px;
+  }
+  .btn.ghost{background:var(--surface);color:var(--text);border:1px solid var(--line)}
+  .btn.danger{background:transparent;color:var(--danger);border:1px solid color-mix(in srgb,var(--danger) 40%,transparent)}
+  .btn-row{display:flex;gap:10px}.btn-row .btn{margin-top:0}
+
+  .chip{display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:999px;background:var(--surface);border:1px solid var(--line);font-size:13px;font-weight:600}
+  .chip.on{border-color:var(--accent);color:var(--accent)}
+
+  /* ---------- Нижняя навигация ---------- */
+  nav{
+    display:flex;background:var(--surface);border-top:1px solid var(--line);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  nav button{flex:1;padding:11px 0 9px;display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--hint);font-size:11px;font-weight:600}
+  nav button.on{color:var(--accent)}
+  nav button svg{width:23px;height:23px}
+
+  .toast{
+    position:fixed;left:50%;bottom:84px;transform:translateX(-50%) translateY(20px);
+    background:var(--surface-2);color:var(--text);border:1px solid var(--line);
+    padding:11px 18px;border-radius:12px;font-size:14px;z-index:9999;opacity:0;
+    transition:.25s;pointer-events:none;max-width:88%;text-align:center;
+  }
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><span class="dot"></span>RunTrace</div>
+    <div class="gps-pill" id="gpsPill"><span class="sat"></span><span id="gpsText">GPS выкл.</span></div>
+  </header>
+
+  <main>
+    <!-- ===== ЗАПИСЬ ===== -->
+    <section class="view active" id="view-record">
+      <div class="map-wrap">
+        <div id="map"></div>
+        <div class="stat-sheet" id="recordSheet">
+          <div class="timer stat"><div class="k">Время</div><span class="v" id="rTime">00:00</span></div>
+          <div class="stat-row">
+            <div class="stat"><div class="k">Дистанция</div><div class="v"><span id="rDist">0.00</span> км</div></div>
+            <div class="stat"><div class="k">Темп</div><div class="v" id="rPace">—</div></div>
+            <div class="stat"><div class="k">Ср. скор.</div><div class="v"><span id="rSpeed">0.0</span></div></div>
+          </div>
+          <div style="text-align:center"><span class="filter-badge hidden" id="rFilter">🛰 отфильтровано скачков: <b id="rFilterN" style="margin-left:3px">0</b></span></div>
+          <div class="controls" id="recControls">
+            <button class="btn-circle" id="btnStart" aria-label="Старт">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== СПИСОК ===== -->
+    <section class="view" id="view-list">
+      <div class="pad">
+        <div class="summary">
+          <div class="box"><div class="n" id="sumDist">0</div><div class="l">всего км</div></div>
+          <div class="box"><div class="n" id="sumRuns">0</div><div class="l">тренировок</div></div>
+          <div class="box"><div class="n" id="sumTime">0ч</div><div class="l">в движении</div></div>
+        </div>
+        <div id="list"></div>
+      </div>
+    </section>
+
+    <!-- ===== РУЧНОЙ ВВОД ===== -->
+    <section class="view" id="view-manual">
+      <div class="map-wrap">
+        <div id="map-manual"></div>
+        <div class="stat-sheet">
+          <div class="stat-row" style="margin-bottom:10px">
+            <div class="stat"><div class="k">Точек</div><div class="v" id="mPoints">0</div></div>
+            <div class="stat"><div class="k">Дистанция</div><div class="v"><span id="mDist">0.00</span> км</div></div>
+          </div>
+          <div style="font-size:12px;color:var(--hint);text-align:center;margin-bottom:10px">Нажимайте на карту, чтобы ставить точки маршрута</div>
+          <div class="btn-row">
+            <button class="btn ghost" id="mUndo">Отменить точку</button>
+            <button class="btn ghost" id="mClear">Очистить</button>
+          </div>
+          <button class="btn" id="mNext" style="margin-top:10px">Далее → детали</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== ДЕТАЛИ РУЧНОГО ВВОДА ===== -->
+    <section class="view" id="view-manual2">
+      <div class="pad">
+        <label>Название</label>
+        <input id="mTitle" placeholder="Утренняя пробежка">
+        <label>Дата и время</label>
+        <input id="mDate" type="datetime-local">
+        <label>Длительность (движение), мин</label>
+        <input id="mDur" type="number" inputmode="numeric" placeholder="напр. 35">
+        <div class="info" style="margin-top:16px">Дистанция <b id="mDist2">0.00 км</b> — посчитана по точкам. Темп и средняя скорость рассчитаются автоматически.</div>
+        <button class="btn" id="mSave" style="margin-top:18px">Сохранить тренировку</button>
+        <button class="btn ghost" id="mBack" style="margin-top:10px">Назад к карте</button>
+      </div>
+    </section>
+
+    <!-- ===== ИМПОРТ ===== -->
+    <section class="view" id="view-import">
+      <div class="pad">
+        <div class="drop" id="drop">
+          <div class="ic">📥</div>
+          <div style="font-weight:600;margin-bottom:6px">Загрузить файл тренировки</div>
+          <div style="font-size:13px;color:var(--hint)">GPX · TCX · JSON (Huawei Health)</div>
+          <input type="file" id="file" accept=".gpx,.tcx,.json,.txt,.xml" class="hidden" multiple>
+          <button class="btn" style="margin-top:16px;max-width:220px;margin-left:auto;margin-right:auto" id="pick">Выбрать файл</button>
+        </div>
+        <div class="info">
+          <p style="margin:0 0 10px"><b>Huawei Health.</b> Стандартного экспорта в GPX в приложении нет. Рабочие способы получить файл:</p>
+          <p style="margin:0 0 8px">1. <b>Health Sync</b> или <b>HuaweiHealthToGPX</b> (Web Bluetooth / экспорт из аккаунта Huawei) — дают <code>.gpx</code>, импортируются здесь сразу.</p>
+          <p style="margin:0 0 8px">2. <b>Запрос данных аккаунта Huawei</b> (Настройки → Конфиденциальность → Запросить мои данные) — приходит архив с <code>motionPath</code> в JSON. Загрузите этот JSON сюда.</p>
+          <p style="margin:0">Любой импортированный трек проходит тот же фильтр GPS, что и запись — выбросы геопозиции убираются автоматически.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== ДЕТАЛИ ТРЕНИРОВКИ ===== -->
+    <section class="view" id="view-detail">
+      <div class="detail-map"><div id="map-detail"></div></div>
+      <div class="detail-stats">
+        <div class="detail-title" id="dTitle">—</div>
+        <div class="detail-date" id="dDate">—</div>
+        <div class="grid2">
+          <div class="stat"><div class="k">Дистанция</div><div class="v"><span id="dDist">0</span> км</div></div>
+          <div class="stat"><div class="k">Время</div><div class="v" id="dTime">—</div></div>
+          <div class="stat"><div class="k">Ср. темп</div><div class="v" id="dPace">—</div></div>
+          <div class="stat"><div class="k">Ср. скорость</div><div class="v" id="dSpeed">—</div></div>
+        </div>
+        <div class="filter-badge hidden" id="dFilter" style="margin:14px 0 0">🛰 убрано выбросов GPS: <b id="dFilterN" style="margin-left:3px">0</b></div>
+        <div class="btn-row" style="margin-top:18px">
+          <button class="btn ghost" id="dExport">Экспорт GPX</button>
+          <button class="btn danger" id="dDelete">Удалить</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav id="nav">
+    <button data-tab="record" class="on">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/></svg>
+      Запись
+    </button>
+    <button data-tab="list">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/></svg>
+      Тренировки
+    </button>
+    <button data-tab="manual">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.2-7-11a7 7 0 0114 0c0 5.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.4"/></svg>
+      Вручную
+    </button>
+    <button data-tab="import">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg>
+      Импорт
+    </button>
+  </nav>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+/* ============================================================
+   RunTrace — Telegram Mini App для бега (как Strava)
+   Карта на OSM/Leaflet, запись по GPS с фильтром выбросов,
+   ручной ввод, импорт GPX/TCX/Huawei JSON, экспорт GPX.
+   ============================================================ */
+
+const tg = window.Telegram?.WebApp;
+const $ = (id) => document.getElementById(id);
+
+/* ---------- Тема Telegram → CSS-переменные ---------- */
+function applyTheme(){
+  if(!tg) return;
+  const p = tg.themeParams || {};
+  const root = document.documentElement.style;
+  const map = {
+    '--bg':p.bg_color, '--surface':p.secondary_bg_color, '--text':p.text_color,
+    '--hint':p.hint_color, '--accent':p.button_color, '--line':p.section_separator_color
+  };
+  for(const k in map){ if(map[k]) root.setProperty(k, map[k]); }
+  if(p.secondary_bg_color) root.setProperty('--surface-2', p.secondary_bg_color);
+}
+if(tg){
+  try{ tg.ready(); tg.expand(); tg.setHeaderColor?.('secondary_bg_color'); }catch(e){}
+  applyTheme();
+  tg.onEvent?.('themeChanged', applyTheme);
+}
+function haptic(t='light'){ try{ tg?.HapticFeedback?.impactOccurred(t); }catch(e){} }
+function toast(msg){
+  const t=$('toast'); t.textContent=msg; t.classList.add('show');
+  clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2600);
+}
+
+/* ============================================================
+   ГЕО-МАТЕМАТИКА
+   ============================================================ */
+const R = 6371000;
+function haversine(a,b){
+  const dLat=(b.lat-a.lat)*Math.PI/180, dLng=(b.lng-a.lng)*Math.PI/180;
+  const la1=a.lat*Math.PI/180, la2=b.lat*Math.PI/180;
+  const h=Math.sin(dLat/2)**2 + Math.cos(la1)*Math.cos(la2)*Math.sin(dLng/2)**2;
+  return 2*R*Math.asin(Math.min(1,Math.sqrt(h)));
+}
+
+/* ============================================================
+   ФИЛЬТР GPS — главная фишка (защита от «телепортов» и
+   глушения/спуфинга, частого в РФ).
+   ============================================================ */
+const FILTER = {
+  MAX_ACCURACY: 50,   // м — хуже точность → точку игнорируем
+  MAX_SPEED:    12,   // м/с (~43 км/ч) — выше для бега невозможно
+  MAX_JUMP:     150,  // м — резкий скачок при малом dt = выброс
+  PROCESS_NOISE: 1.2  // шум модели для сглаживания Калмана
+};
+
+/* Калман 1-D для сглаживания дрожания координат */
+function makeKalman(noise){
+  let lat=null,lng=null,variance=-1,ts=0;
+  return function(latM,lngM,acc,tMs){
+    if(acc<1) acc=1;
+    if(variance<0){ lat=latM; lng=lngM; variance=acc*acc; ts=tMs; }
+    else{
+      const dt=(tMs-ts)/1000;
+      if(dt>0){ variance += dt*noise*noise; ts=tMs; }
+      const k=variance/(variance+acc*acc);
+      lat+=k*(latM-lat); lng+=k*(lngM-lng);
+      variance=(1-k)*variance;
+    }
+    return {lat,lng};
+  };
+}
+
+/* Живой фильтр — для записи в реальном времени (без взгляда в будущее).
+   Важно: выбросы ловим по СЫРЫМ координатам (физически верная скорость),
+   а Калман применяем только для сглаживания того, что рисуем/храним. */
+function makeLiveFilter(){
+  const kalman=makeKalman(FILTER.PROCESS_NOISE);
+  let lastRaw=null;   // последнее ПРИНЯТОЕ сырое измерение (для проверки скорости)
+  let rejected=0;
+  return {
+    get rejected(){ return rejected; },
+    /* p:{lat,lng,acc,t} → принятая сглаженная точка {lat,lng,t} или null */
+    push(p){
+      if(p.acc!=null && p.acc>FILTER.MAX_ACCURACY){ rejected++; return null; }
+      if(lastRaw){
+        const d=haversine(lastRaw,p);
+        const dt=Math.max(0.001,(p.t-lastRaw.t)/1000);
+        const v=d/dt;
+        if(v>FILTER.MAX_SPEED){ rejected++; return null; }        // нереальная скорость
+        if(d>FILTER.MAX_JUMP && dt<6){ rejected++; return null; } // телепорт / спуфинг
+      }
+      const s=kalman(p.lat,p.lng,p.acc??10,p.t);
+      lastRaw={lat:p.lat,lng:p.lng,t:p.t};
+      return {lat:s.lat,lng:s.lng,t:p.t,ele:p.ele};
+    }
+  };
+}
+
+/* Батч-фильтр — для импорта (есть весь трек, можно смотреть соседей).
+   Удаляет «шипы»: точку, в которую и из которой скорость нереальная,
+   но соседи между собой близки → это одиночный выброс. */
+function cleanTrack(points){
+  if(points.length<3) return {clean:points.slice(),removed:0};
+  const keep=new Array(points.length).fill(true);
+  let removed=0;
+  // 1) точность
+  for(let i=0;i<points.length;i++){
+    if(points[i].acc!=null && points[i].acc>FILTER.MAX_ACCURACY){ keep[i]=false; removed++; }
+  }
+  // 2) одиночные шипы по скорости в обе стороны
+  for(let i=1;i<points.length-1;i++){
+    if(!keep[i]) continue;
+    const pPrev=prevKept(points,keep,i), pNext=nextKept(points,keep,i);
+    if(!pPrev||!pNext) continue;
+    const vIn=speed(pPrev.p,points[i],pPrev.dtBase), vOut=speed(points[i],pNext.p,pNext.dtBase);
+    const vBypass=speed(pPrev.p,pNext.p,(pNext.p.t-pPrev.p.t)/1000);
+    if(vIn>FILTER.MAX_SPEED && vOut>FILTER.MAX_SPEED && (isFinite(vBypass)?vBypass<FILTER.MAX_SPEED:true)){
+      keep[i]=false; removed++;
+    }
+  }
+  // 3) финальное сглаживание Калманом по оставшимся
+  const kalman=makeKalman(FILTER.PROCESS_NOISE);
+  const clean=[];
+  for(let i=0;i<points.length;i++){
+    if(!keep[i]) continue;
+    const p=points[i];
+    const t=p.t??(Date.now()+i*1000);
+    const s=kalman(p.lat,p.lng,p.acc??10,t);
+    clean.push({lat:s.lat,lng:s.lng,t:p.t,ele:p.ele});
+  }
+  return {clean,removed};
+}
+function speed(a,b,dt){ if(!dt||dt<=0) return Infinity; return haversine(a,b)/dt; }
+function prevKept(pts,keep,i){ for(let j=i-1;j>=0;j--) if(keep[j]) return {p:pts[j],dtBase:((pts[i].t??0)-(pts[j].t??0))/1000}; return null; }
+function nextKept(pts,keep,i){ for(let j=i+1;j<pts.length;j++) if(keep[j]) return {p:pts[j],dtBase:((pts[j].t??0)-(pts[i].t??0))/1000}; return null; }
+
+/* Дуглас–Пекер — упрощение трека для хранения и превью */
+function simplify(points,tolM){
+  if(points.length<3) return points.slice();
+  const tol=tolM/111320; // грубо градусы
+  const keep=new Array(points.length).fill(false);
+  keep[0]=keep[points.length-1]=true;
+  const stack=[[0,points.length-1]];
+  while(stack.length){
+    const [s,e]=stack.pop(); let dmax=0,idx=-1;
+    for(let i=s+1;i<e;i++){
+      const d=perp(points[i],points[s],points[e]);
+      if(d>dmax){dmax=d;idx=i;}
+    }
+    if(dmax>tol){ keep[idx]=true; stack.push([s,idx],[idx,e]); }
+  }
+  return points.filter((_,i)=>keep[i]);
+}
+function perp(p,a,b){
+  const x=p.lng,y=p.lat,x1=a.lng,y1=a.lat,x2=b.lng,y2=b.lat;
+  const dx=x2-x1,dy=y2-y1; const len=dx*dx+dy*dy;
+  if(len===0) return Math.hypot(x-x1,y-y1);
+  let t=((x-x1)*dx+(y-y1)*dy)/len; t=Math.max(0,Math.min(1,t));
+  return Math.hypot(x-(x1+t*dx), y-(y1+t*dy));
+}
+
+/* ============================================================
+   СТАТИСТИКА
+   ============================================================ */
+function computeStats(points, manualDurationSec){
+  let dist=0;
+  for(let i=1;i<points.length;i++) dist+=haversine(points[i-1],points[i]);
+  let movingTime=manualDurationSec||0;
+  if(!movingTime && points.length>1 && points[0].t!=null && points[points.length-1].t!=null){
+    movingTime=(points[points.length-1].t-points[0].t)/1000;
+  }
+  const avgSpeed = movingTime>0 ? dist/movingTime : 0;        // м/с
+  const avgPace  = dist>0 ? movingTime/(dist/1000) : 0;       // сек/км
+  return {distance:dist, movingTime, avgSpeed, avgPace};
+}
+function fmtTime(s){
+  s=Math.round(s||0); const h=Math.floor(s/3600),m=Math.floor(s%3600/60),sec=s%60;
+  const pad=(n)=>String(n).padStart(2,'0');
+  return h>0?`${h}:${pad(m)}:${pad(sec)}`:`${pad(m)}:${pad(sec)}`;
+}
+function fmtPace(secPerKm){
+  if(!secPerKm||!isFinite(secPerKm)) return '—';
+  const m=Math.floor(secPerKm/60),s=Math.round(secPerKm%60);
+  return `${m}:${String(s).padStart(2,'0')}/км`;
+}
+function fmtKm(m){ return (m/1000).toFixed(2); }
+function fmtSpeed(ms){ return (ms*3.6).toFixed(1)+' км/ч'; }
+
+/* ============================================================
+   ХРАНИЛИЩЕ (localStorage; для синхронизации между устройствами
+   нужен бэкенд — см. README).
+   ============================================================ */
+const KEY='runtrace_activities_v1';
+const Store = {
+  all(){ try{ return JSON.parse(localStorage.getItem(KEY)||'[]'); }catch(e){ return []; } },
+  save(list){ localStorage.setItem(KEY, JSON.stringify(list)); },
+  add(act){ const l=this.all(); l.unshift(act); this.save(l); },
+  remove(id){ this.save(this.all().filter(a=>a.id!==id)); },
+  get(id){ return this.all().find(a=>a.id===id); }
+};
+
+/* ============================================================
+   КАРТА (Leaflet + OSM)
+   ============================================================ */
+const TILE='https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+const TILE_ATTR='© OpenStreetMap, © CARTO';
+function mkMap(elId){
+  const m=L.map(elId,{zoomControl:false,attributionControl:false,tap:true}).setView([55.751,37.618],13);
+  L.tileLayer(TILE,{maxZoom:19,subdomains:'abcd',attribution:TILE_ATTR}).addTo(m);
+  L.control.zoom({position:'topright'}).addTo(m);
+  return m;
+}
+
+/* SVG-превью трека для карточки списка (быстро, оффлайн) */
+function trackThumb(points){
+  if(!points||points.length<2) return '<svg viewBox="0 0 64 64"></svg>';
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  for(const p of points){minX=Math.min(minX,p.lng);maxX=Math.max(maxX,p.lng);minY=Math.min(minY,p.lat);maxY=Math.max(maxY,p.lat);}
+  const w=maxX-minX||1e-6,h=maxY-minY||1e-6,sc=Math.max(w,h),pad=8;
+  const X=(x)=>pad+((x-minX)/sc)*(64-2*pad)+(64-2*pad-((w)/sc)*(64-2*pad))/2;
+  const Y=(y)=>64-(pad+((y-minY)/sc)*(64-2*pad)+(64-2*pad-((h)/sc)*(64-2*pad))/2);
+  const d=points.map((p,i)=>(i?'L':'M')+X(p.lng).toFixed(1)+' '+Y(p.lat).toFixed(1)).join(' ');
+  return `<svg viewBox="0 0 64 64"><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+/* ============================================================
+   НАВИГАЦИЯ ПО ЭКРАНАМ
+   ============================================================ */
+let recMap=null, manMap=null, detMap=null, detLayer=null, manLayer=null;
+let currentTab='record';
+
+function showTab(tab){
+  currentTab=tab;
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  $('view-'+tab).classList.add('active');
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on', b.dataset.tab===tab));
+  tg?.BackButton?.hide?.();
+  if(tab==='record'){ ensureRecMap(); }
+  if(tab==='list'){ renderList(); }
+  if(tab==='manual'){ ensureManMap(); }
+  setTimeout(()=>{ recMap?.invalidateSize(); manMap?.invalidateSize(); },120);
+}
+document.querySelectorAll('nav button').forEach(b=>{
+  b.addEventListener('click',()=>{ haptic(); showTab(b.dataset.tab); });
+});
+function pushView(id){
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  $(id).classList.add('active');
+  tg?.BackButton?.show?.();
+}
+tg?.BackButton?.onClick?.(()=>{ showTab('list'); });
+
+/* ============================================================
+   ЭКРАН ЗАПИСИ (реальное время по GPS)
+   ============================================================ */
+let recState='idle'; // idle | running | paused
+let watchId=null, liveFilter=null, recPoints=[], recLine=null, recMarker=null;
+let startMs=0, pausedMs=0, pauseStart=0, tickTimer=null;
+
+function ensureRecMap(){
+  if(recMap) return;
+  recMap=mkMap('map');
+  recLine=L.polyline([],{color:getCss('--accent'),weight:5,opacity:.9}).addTo(recMap);
+  navigator.geolocation?.getCurrentPosition(
+    (pos)=>recMap.setView([pos.coords.latitude,pos.coords.longitude],16),
+    ()=>{}, {enableHighAccuracy:true,timeout:8000}
+  );
+}
+function getCss(v){ return getComputedStyle(document.documentElement).getPropertyValue(v).trim()||'#ff5a2c'; }
+
+function setGps(state,text){
+  const pill=$('gpsPill'); pill.className='gps-pill '+(state||'');
+  $('gpsText').textContent=text;
+}
+
+function startRecording(){
+  if(!navigator.geolocation){ toast('Геолокация недоступна в этом клиенте'); return; }
+  recState='running'; recPoints=[]; recLine.setLatLngs([]);
+  liveFilter=makeLiveFilter(); startMs=Date.now(); pausedMs=0;
+  setGps('live','GPS: поиск…');
+  $('rFilter').classList.remove('hidden');
+  renderRecControls();
+  tickTimer=setInterval(updateRecStats,500);
+  watchId=navigator.geolocation.watchPosition(onPos, onPosErr, {
+    enableHighAccuracy:true, maximumAge:1000, timeout:15000
+  });
+  haptic('medium');
+}
+function onPos(pos){
+  if(recState!=='running') return;
+  const c=pos.coords;
+  setGps(c.accuracy>FILTER.MAX_ACCURACY?'weak':'live', `GPS: ±${Math.round(c.accuracy)} м`);
+  const accepted=liveFilter.push({lat:c.latitude,lng:c.longitude,acc:c.accuracy,t:pos.timestamp||Date.now(),ele:c.altitude});
+  $('rFilterN').textContent=liveFilter.rejected;
+  if(!accepted) return;
+  recPoints.push(accepted);
+  const ll=[accepted.lat,accepted.lng];
+  recLine.addLatLng(ll);
+  if(!recMarker){ recMarker=L.circleMarker(ll,{radius:7,color:'#fff',weight:2,fillColor:getCss('--accent'),fillOpacity:1}).addTo(recMap); }
+  else recMarker.setLatLng(ll);
+  recMap.panTo(ll,{animate:true,duration:.4});
+}
+function onPosErr(e){ setGps('weak','GPS: ошибка'); }
+function updateRecStats(){
+  const elapsed=(Date.now()-startMs-pausedMs)/1000;
+  $('rTime').textContent=fmtTime(elapsed);
+  const st=computeStats(recPoints, elapsed);
+  $('rDist').textContent=fmtKm(st.distance);
+  $('rPace').textContent=fmtPace(st.avgPace);
+  $('rSpeed').textContent=fmtSpeed(st.avgSpeed);
+}
+function pauseRecording(){ recState='paused'; pauseStart=Date.now(); clearInterval(tickTimer); renderRecControls(); haptic(); }
+function resumeRecording(){ recState='running'; pausedMs+=Date.now()-pauseStart; tickTimer=setInterval(updateRecStats,500); renderRecControls(); haptic(); }
+function stopRecording(){
+  if(watchId!=null) navigator.geolocation.clearWatch(watchId);
+  watchId=null; clearInterval(tickTimer);
+  const elapsed=(Date.now()-startMs-pausedMs)/1000;
+  recState='idle'; setGps('','GPS выкл.'); renderRecControls();
+  if(recPoints.length<2){ toast('Маршрут слишком короткий — не сохранён'); resetRec(); return; }
+  const st=computeStats(recPoints, elapsed);
+  const act={
+    id:'a'+Date.now(), title:autoTitle(), sport:'run', date:new Date(startMs).toISOString(),
+    source:'gps', points:simplify(recPoints,4),
+    stats:{...st, filteredCount:liveFilter.rejected}, createdAt:Date.now()
+  };
+  Store.add(act); haptic('heavy'); toast('Тренировка сохранена'); resetRec(); showTab('list');
+}
+function resetRec(){
+  recPoints=[]; recLine.setLatLngs([]); if(recMarker){recMap.removeLayer(recMarker);recMarker=null;}
+  $('rTime').textContent='00:00';$('rDist').textContent='0.00';$('rPace').textContent='—';$('rSpeed').textContent='0.0';
+  $('rFilter').classList.add('hidden');$('rFilterN').textContent='0';
+}
+function autoTitle(){
+  const h=new Date().getHours();
+  const part = h<6?'Ночная':h<12?'Утренняя':h<18?'Дневная':'Вечерняя';
+  return part+' пробежка';
+}
+function renderRecControls(){
+  const c=$('recControls'); c.innerHTML='';
+  const ico={play:'<path d="M8 5v14l11-7z"/>',pause:'<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>',stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>'};
+  const mk=(cls,svg,fn,label)=>{const b=document.createElement('button');b.className='btn-circle '+cls;b.innerHTML=`<svg viewBox="0 0 24 24" fill="currentColor">${svg}</svg>`;b.setAttribute('aria-label',label);b.onclick=fn;return b;};
+  if(recState==='idle'){ c.appendChild(mk('',ico.play,startRecording,'Старт')); }
+  else if(recState==='running'){ c.appendChild(mk('stop',ico.stop,stopRecording,'Стоп')); c.appendChild(mk('pause',ico.pause,pauseRecording,'Пауза')); }
+  else if(recState==='paused'){ c.appendChild(mk('stop',ico.stop,stopRecording,'Стоп')); c.appendChild(mk('',ico.play,resumeRecording,'Продолжить')); }
+}
+$('btnStart').onclick=startRecording;
+
+/* ============================================================
+   СПИСОК ТРЕНИРОВОК
+   ============================================================ */
+function renderList(){
+  const list=Store.all(); const el=$('list');
+  let totalDist=0,totalTime=0;
+  list.forEach(a=>{ totalDist+=a.stats.distance; totalTime+=a.stats.movingTime; });
+  $('sumDist').textContent=(totalDist/1000).toFixed(1);
+  $('sumRuns').textContent=list.length;
+  $('sumTime').textContent=(totalTime/3600).toFixed(1)+'ч';
+  if(!list.length){
+    el.innerHTML=`<div class="empty"><div class="big">🏃</div><h3>Пока пусто</h3><p>Запишите первую пробежку по GPS, добавьте маршрут вручную или импортируйте файл с часов.</p></div>`;
+    return;
+  }
+  el.innerHTML=list.map(a=>{
+    const d=new Date(a.date);
+    const date=d.toLocaleDateString('ru-RU',{day:'numeric',month:'long'})+', '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+    const srcLabel={gps:'GPS',manual:'вручную',import:'импорт'}[a.source]||a.source;
+    return `<div class="card" data-id="${a.id}">
+      <div class="thumb">${trackThumb(a.points)}</div>
+      <div class="meta">
+        <div class="title">${esc(a.title)}</div>
+        <div class="sub">${date} · <span class="src">${srcLabel}</span></div>
+        <div class="nums">
+          <div><b>${fmtKm(a.stats.distance)}</b><span>км</span></div>
+          <div><b>${fmtTime(a.stats.movingTime)}</b><span>время</span></div>
+          <div><b>${fmtPace(a.stats.avgPace).replace('/км','')}</b><span>темп</span></div>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('.card').forEach(c=>c.onclick=()=>openDetail(c.dataset.id));
+}
+function esc(s){ return String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m])); }
+
+/* ============================================================
+   ДЕТАЛИ ТРЕНИРОВКИ
+   ============================================================ */
+let detailId=null;
+function openDetail(id){
+  const a=Store.get(id); if(!a) return; detailId=id;
+  pushView('view-detail');
+  $('dTitle').textContent=a.title;
+  const d=new Date(a.date);
+  $('dDate').textContent=d.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long',year:'numeric'})+', '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+  $('dDist').textContent=fmtKm(a.stats.distance);
+  $('dTime').textContent=fmtTime(a.stats.movingTime);
+  $('dPace').textContent=fmtPace(a.stats.avgPace);
+  $('dSpeed').textContent=fmtSpeed(a.stats.avgSpeed);
+  if(a.stats.filteredCount>0){ $('dFilter').classList.remove('hidden'); $('dFilterN').textContent=a.stats.filteredCount; }
+  else $('dFilter').classList.add('hidden');
+  if(!detMap){ detMap=mkMap('map-detail'); }
+  if(detLayer){ detMap.removeLayer(detLayer); }
+  const latlngs=a.points.map(p=>[p.lat,p.lng]);
+  detLayer=L.layerGroup([
+    L.polyline(latlngs,{color:getCss('--accent'),weight:5}),
+    L.circleMarker(latlngs[0],{radius:6,color:'#fff',weight:2,fillColor:getCss('--gps'),fillOpacity:1}),
+    L.circleMarker(latlngs[latlngs.length-1],{radius:6,color:'#fff',weight:2,fillColor:getCss('--accent'),fillOpacity:1})
+  ]).addTo(detMap);
+  setTimeout(()=>{ detMap.invalidateSize(); detMap.fitBounds(L.latLngBounds(latlngs).pad(0.2)); },150);
+}
+$('dDelete').onclick=()=>{
+  const go=()=>{ Store.remove(detailId); toast('Удалено'); showTab('list'); };
+  if(tg?.showConfirm) tg.showConfirm('Удалить эту тренировку?',(ok)=>{ if(ok) go(); });
+  else if(confirm('Удалить тренировку?')) go();
+};
+$('dExport').onclick=()=>{ const a=Store.get(detailId); if(a) exportGPX(a); };
+
+/* ============================================================
+   ЭКСПОРТ GPX (как из Strava)
+   ============================================================ */
+function exportGPX(a){
+  const pts=a.points.map(p=>{
+    const t=p.t?`<time>${new Date(p.t).toISOString()}</time>`:'';
+    const e=(p.ele!=null)?`<ele>${p.ele}</ele>`:'';
+    return `      <trkpt lat="${p.lat.toFixed(6)}" lon="${p.lng.toFixed(6)}">${e}${t}</trkpt>`;
+  }).join('\n');
+  const gpx=`<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="RunTrace" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><name>${esc(a.title)}</name><time>${a.date}</time></metadata>
+  <trk><name>${esc(a.title)}</name><type>running</type>
+    <trkseg>
+${pts}
+    </trkseg>
+  </trk>
+</gpx>`;
+  const fname=(a.title.replace(/\s+/g,'_'))+'_'+a.date.slice(0,10)+'.gpx';
+  downloadText(gpx, fname, 'application/gpx+xml');
+}
+function downloadText(text,filename,mime){
+  try{
+    const blob=new Blob([text],{type:mime||'text/plain'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a'); a.href=url; a.download=filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),3000);
+    toast('GPX готов: '+filename);
+  }catch(e){
+    // запасной путь для webview, где download заблокирован
+    if(tg?.openLink){ tg.openLink('data:application/gpx+xml;charset=utf-8,'+encodeURIComponent(text)); }
+    else toast('Не удалось сохранить файл в этом клиенте');
+  }
+}
+
+/* ============================================================
+   РУЧНОЙ ВВОД МАРШРУТА
+   ============================================================ */
+let manPoints=[], manMarkers=[];
+function ensureManMap(){
+  if(manMap) return;
+  manMap=mkMap('map-manual');
+  manLayer=L.polyline([],{color:getCss('--accent'),weight:5}).addTo(manMap);
+  navigator.geolocation?.getCurrentPosition(
+    (pos)=>manMap.setView([pos.coords.latitude,pos.coords.longitude],15),()=>{},{enableHighAccuracy:true,timeout:8000});
+  manMap.on('click',(e)=>{
+    manPoints.push({lat:e.latlng.lat,lng:e.latlng.lng});
+    const mk=L.circleMarker(e.latlng,{radius:5,color:'#fff',weight:1.5,fillColor:getCss('--accent'),fillOpacity:1}).addTo(manMap);
+    manMarkers.push(mk); redrawMan(); haptic();
+  });
+}
+function redrawMan(){
+  manLayer.setLatLngs(manPoints.map(p=>[p.lat,p.lng]));
+  $('mPoints').textContent=manPoints.length;
+  const st=computeStats(manPoints,0);
+  $('mDist').textContent=fmtKm(st.distance);
+}
+$('mUndo').onclick=()=>{ manPoints.pop(); const m=manMarkers.pop(); if(m) manMap.removeLayer(m); redrawMan(); };
+$('mClear').onclick=()=>{ manPoints=[]; manMarkers.forEach(m=>manMap.removeLayer(m)); manMarkers=[]; redrawMan(); };
+$('mNext').onclick=()=>{
+  if(manPoints.length<2){ toast('Поставьте хотя бы 2 точки'); return; }
+  $('mDist2').textContent=fmtKm(computeStats(manPoints,0).distance)+' км';
+  const now=new Date(); now.setMinutes(now.getMinutes()-now.getTimezoneOffset());
+  $('mDate').value=now.toISOString().slice(0,16);
+  pushView('view-manual2');
+};
+$('mBack').onclick=()=>{ showTab('manual'); };
+$('mSave').onclick=()=>{
+  const durMin=parseFloat($('mDur').value);
+  if(!durMin||durMin<=0){ toast('Укажите длительность'); return; }
+  const dateVal=$('mDate').value? new Date($('mDate').value): new Date();
+  const st=computeStats(manPoints, durMin*60);
+  const act={
+    id:'a'+Date.now(), title:($('mTitle').value.trim()||autoTitle()), sport:'run',
+    date:dateVal.toISOString(), source:'manual', points:simplify(manPoints,4),
+    stats:{...st, filteredCount:0}, createdAt:Date.now()
+  };
+  Store.add(act); haptic('heavy'); toast('Сохранено');
+  $('mClear').click(); $('mTitle').value=''; $('mDur').value='';
+  showTab('list');
+};
+
+/* ============================================================
+   ИМПОРТ: GPX / TCX / Huawei JSON
+   ============================================================ */
+$('pick').onclick=()=>$('file').click();
+$('drop').onclick=(e)=>{ if(e.target.id!=='pick') $('file').click(); };
+$('file').onchange=async(e)=>{
+  const files=[...e.target.files];
+  for(const f of files){ await importFile(f); }
+  e.target.value='';
+};
+async function importFile(file){
+  try{
+    const text=await file.text();
+    const name=file.name.toLowerCase();
+    let parsed;
+    if(name.endsWith('.gpx')||/<gpx/i.test(text)) parsed=parseGPX(text);
+    else if(name.endsWith('.tcx')||/<TrainingCenterDatabase/i.test(text)) parsed=parseTCX(text);
+    else parsed=parseHuaweiJSON(text);
+    if(!parsed||parsed.points.length<2){ toast('В файле не найден маршрут: '+file.name); return; }
+    const {clean,removed}=cleanTrack(parsed.points);
+    if(clean.length<2){ toast('После фильтрации точек слишком мало'); return; }
+    const st=computeStats(clean,0);
+    const date=parsed.date || (clean[0].t? new Date(clean[0].t).toISOString() : new Date().toISOString());
+    const act={
+      id:'a'+Date.now()+Math.floor(Math.random()*1000),
+      title:parsed.name||('Импорт · '+file.name.replace(/\.[^.]+$/,'')),
+      sport:'run', date, source:'import', points:simplify(clean,4),
+      stats:{...st, filteredCount:removed}, createdAt:Date.now()
+    };
+    Store.add(act); haptic('heavy');
+    toast(`Импортировано: ${fmtKm(st.distance)} км${removed?`, убрано ${removed} выбросов`:''}`);
+    showTab('list');
+  }catch(err){ toast('Ошибка чтения файла: '+file.name); console.error(err); }
+}
+function parseGPX(text){
+  const doc=new DOMParser().parseFromString(text,'application/xml');
+  const trkpts=[...doc.getElementsByTagName('trkpt'), ...doc.getElementsByTagName('rtept')];
+  const points=[];
+  for(const p of trkpts){
+    const lat=parseFloat(p.getAttribute('lat')), lng=parseFloat(p.getAttribute('lon'));
+    if(isNaN(lat)||isNaN(lng)) continue;
+    const tEl=p.getElementsByTagName('time')[0], eEl=p.getElementsByTagName('ele')[0];
+    points.push({lat,lng, t:tEl?Date.parse(tEl.textContent):null, ele:eEl?parseFloat(eEl.textContent):null});
+  }
+  const nameEl=doc.getElementsByTagName('name')[0];
+  return {points, name:nameEl?nameEl.textContent.trim():null, date:points[0]?.t?new Date(points[0].t).toISOString():null};
+}
+function parseTCX(text){
+  const doc=new DOMParser().parseFromString(text,'application/xml');
+  const tps=doc.getElementsByTagName('Trackpoint');
+  const points=[];
+  for(const tp of tps){
+    const pos=tp.getElementsByTagName('Position')[0]; if(!pos) continue;
+    const lat=parseFloat(pos.getElementsByTagName('LatitudeDegrees')[0]?.textContent);
+    const lng=parseFloat(pos.getElementsByTagName('LongitudeDegrees')[0]?.textContent);
+    if(isNaN(lat)||isNaN(lng)) continue;
+    const tEl=tp.getElementsByTagName('Time')[0], eEl=tp.getElementsByTagName('AltitudeMeters')[0];
+    points.push({lat,lng,t:tEl?Date.parse(tEl.textContent):null,ele:eEl?parseFloat(eEl.textContent):null});
+  }
+  return {points,name:null,date:points[0]?.t?new Date(points[0].t).toISOString():null};
+}
+/* Гибкий парсер для Huawei Health (формат JSON/motionPath).
+   Ищет массивы точек с разными возможными именами полей.
+   Когда пришлёте реальный отчёт — подгоним под него точно. */
+function parseHuaweiJSON(text){
+  let data; try{ data=JSON.parse(text); }catch(e){ return null; }
+  const points=[];
+  const LAT=['lat','latitude','la','startLat','y'];
+  const LNG=['lng','lon','long','longitude','lo','startLng','x'];
+  const TIME=['t','time','timestamp','ts','startTime','recordTime'];
+  function looksLikePoint(o){
+    if(typeof o!=='object'||!o) return false;
+    const k=Object.keys(o);
+    return k.some(x=>LAT.includes(x)) && k.some(x=>LNG.includes(x));
+  }
+  function pick(o,keys){ for(const k of keys) if(o[k]!=null) return o[k]; return null; }
+  function scan(node){
+    if(Array.isArray(node)){
+      if(node.length && looksLikePoint(node[0])){
+        for(const o of node){
+          let lat=+pick(o,LAT), lng=+pick(o,LNG);
+          if(!isNaN(lat)&&!isNaN(lng)){
+            // Huawei иногда хранит координаты * 1e7 или 1e6
+            if(Math.abs(lat)>1000){ const f=Math.abs(lat)>1e6?1e7:1e6; lat/=f; lng/=f; }
+            let t=pick(o,TIME); if(t!=null && t<1e12 && t>1e9) t*=1000; // сек → мс
+            points.push({lat,lng,t:t?+t:null});
+          }
+        }
+      } else node.forEach(scan);
+    } else if(typeof node==='object'&&node){
+      // Huawei часто кладёт путь строкой в поле motionPath/attribute
+      for(const key in node){
+        const v=node[key];
+        if(typeof v==='string' && /(\d+\.\d+).*(\d+\.\d+)/.test(v) && /lat|lng|lon|path|point/i.test(key)){
+          try{ const inner=JSON.parse(v); scan(inner); continue; }catch(e){}
+        }
+        scan(v);
+      }
+    }
+  }
+  scan(data);
+  return {points, name:data?.name||data?.sportType||null, date:null};
+}
+
+/* ============================================================
+   СТАРТ
+   ============================================================ */
+showTab('record');
+</script>
+</body>
+</html>
